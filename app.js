@@ -127,9 +127,11 @@ function putDraft(kind, d) {
   if (!state.profile) return;
   state.drafts = state.drafts || {};
   state.drafts[kind] = d;
-  const q = (draftQ[kind] = draftQ[kind] || { busy: false, next: undefined, last: '' });
+  // last = what this tab last saved; null = not saved from this tab yet, so always write
+  // (a draft loaded from the database must still be deleted when it is discarded or finished).
+  const q = (draftQ[kind] = draftQ[kind] || { busy: false, next: undefined, last: null });
   const json = d ? JSON.stringify(d) : '';
-  if (json === q.last && q.next === undefined) return;      // nothing changed
+  if (q.last !== null && json === q.last && q.next === undefined) return;      // nothing changed
   q.next = d;
   if (q.busy) return;
   q.busy = true;
@@ -140,7 +142,7 @@ function putDraft(kind, d) {
       const { error } = cur
         ? await sb.from('test_drafts').upsert({ user_id: uid, kind, session_id: cur.sessionId, state: cur, updated_at: new Date().toISOString() }, { onConflict: 'user_id,kind' })
         : await sb.from('test_drafts').delete().eq('user_id', uid).eq('kind', kind);
-      if (error) { if (!missingInDb(error)) console.warn('Draft not saved', error); q.last = ''; }
+      if (error) { if (!missingInDb(error)) console.warn('Draft not saved', error); q.last = null; }
       else q.last = cur ? JSON.stringify(cur) : '';
     }
     q.busy = false;
