@@ -78,9 +78,10 @@ async function fetchAll(build) {
   }
 }
 async function inChunks(ids, size, fn) {
-  const out = [];
-  for (let i = 0; i < ids.length; i += size) out.push(...(await fn(ids.slice(i, i + size))));
-  return out;
+  // Chunks are fetched in parallel (each is a separate, independent request); results keep their order.
+  const parts = [];
+  for (let i = 0; i < ids.length; i += size) parts.push(fn(ids.slice(i, i + size)));
+  return (await Promise.all(parts)).flat();
 }
 function randomPassword(len = 10) {
   const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -803,13 +804,14 @@ async function router() {
   if (needsNotice()) return renderNotice();
   if (needsDeviceConsent()) return renderDeviceConsent();
   recordDevice();
+  const setsReady = loadSets().catch((e) => { console.warn(e); state.sets = state.sets || []; });   // in parallel with the notice check
   // Learners read and acknowledge every live notice before using the app (checked once per sign-in).
   if (state.profile.role !== 'admin' && !state.noticesOk) {
     const unread = await unreadNoticeList(true).catch(() => []);
     if (unread.length) return renderNoticeGate(unread);
     state.noticesOk = true;
   }
-  await loadSets().catch((e) => { console.warn(e); state.sets = state.sets || []; });
+  await setsReady;
   if (!state.setId && !location.hash.startsWith('#/admin') && !location.hash.startsWith('#/account') && !location.hash.startsWith('#/feedback')) return renderNoSets();
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   let route = parts[0] || 'home';
@@ -904,10 +906,12 @@ function renderLogin() {
    between show_from and show_until, once per user until they tap "Got it"
 ---------------------------------------------------------------- */
 async function loadAnnouncements() {
-  const { data, error } = await sb.from('announcements').select('id,title,intro,items,issuer,show_from,show_until').order('show_from', { ascending: false });
+  const [{ data, error }, reads] = await Promise.all([
+    sb.from('announcements').select('id,title,intro,items,issuer,show_from,show_until').order('show_from', { ascending: false }),
+    sb.from('notice_reads').select('announcement_id').eq('user_id', state.profile.id),
+  ]);
   if (error) { if (!missingInDb(error)) console.warn(error); return []; }
   const now = Date.now();
-  const reads = await sb.from('notice_reads').select('announcement_id').eq('user_id', state.profile.id);
   state.noticeReads = new Set(reads.error ? [] : reads.data.map((r) => r.announcement_id));
   const live = (data || []).filter((a) => Date.parse(a.show_from) <= now && (!a.show_until || Date.parse(a.show_until) > now));
   // Notices dismissed on this device before "Got it" was saved online: save them now.
@@ -1073,7 +1077,7 @@ function readinessCard(r, overall, totalQs, lastMock) {
 
 async function renderHome() {
   const view = shell('home', loading);
-  const [meta, stats, sessions, pool, notices, nReports] = await Promise.all([loadMeta(), topicStats(state.profile.id), sessionsFor(state.profile.id), loadPool(), loadAnnouncements(), state.profile.role === 'admin' ? openReportCount(true) : 0, loadDrafts(true)]);
+  const [meta, stats, sessions, pool, notices, nReports] = await Promise.all([loadMeta(), topicStats(state.profile.id), sessionsFor(state.profile.id), loadPool(), (state.noticeCache && Date.now() - state.noticeCache.at < 60000 ? state.noticeCache.list : loadAnnouncements()), state.profile.role === 'admin' ? openReportCount(true) : 0, loadDrafts(true)]);
   const totalQs = sum(meta.disciplines.map((d) => d.total));
   const nUnused = pool.filter((q) => q.status === 'unused').length;
   const nWrong = pool.filter((q) => q.status === 'incorrect').length;
@@ -1181,6 +1185,16 @@ const POOLS = [
 
 /** Every active question with this learner's status: unused / correct / incorrect, plus marked. */
 async function loadPool(uid = state.profile.id) {
+  if (uid === state.profile.id) {
+    // One request for the whole pool (migration 023) instead of pages of 1,000 fetched one after another.
+    const { data, error } = await sb.rpc('my_pool', { p_set: state.setId });
+    if (!error && Array.isArray(data)) {
+      const STATUS = ['unused', 'correct', 'incorrect'];
+      state.marks = new Set(data.filter((r) => r[4]).map((r) => r[0]));
+      return data.map((r) => ({ id: r[0], cat: r[1], type: r[2], status: STATUS[r[3]], marked: !!r[4] }));
+    }
+    if (error && !missingInDb(error)) console.warn('my_pool', error);
+  }
   const [qs, prog, marks] = await Promise.all([
     fetchAll(() => sb.from('questions').select('id,category_id,qtype').eq('active', true).eq('set_id', state.setId).order('id')),
     fetchAll(() => sb.from('progress').select('question_id,last_correct').eq('user_id', uid).order('question_id')),
