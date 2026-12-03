@@ -405,7 +405,7 @@ const markFor = (q, sel) => {
   const key = new Set(q.correct); const picked = [...sel];
   if (q.qtype !== 'CM') return sameSet(picked, q.correct) ? 1 : 0;
   const hits = picked.filter((i) => key.has(i)).length; const wrong = picked.length - hits;
-  return (hits - wrong) / Math.max(key.size, 1);
+  return Math.max(0, (hits - wrong) / Math.max(key.size, 1));   // partial marks, never below 0 per question
 };
 const fmtMark = (m) => (Math.round(m * 100) / 100).toString();
 const sessPct = (s) => (s.points != null && s.answered ? Math.round((100 * Number(s.points)) / s.answered) : pctNum(s.correct, s.answered));
@@ -747,6 +747,7 @@ const NAV = [
   ['home', '#/home', 'Home', 'home'],
   ['practice', '#/practice', 'Practice', 'book'],
   ['exam', '#/exam', 'Mock exam', 'exam'],
+  ['revision', '#/revision', 'Revision', 'retry'],
   ['progress', '#/progress', 'Progress', 'trend'],
   ['feedback', '#/feedback', 'Feedback', 'chat'],
 ];
@@ -782,6 +783,7 @@ const routes = {
   practice: renderPractice,
   session: renderSession,
   exam: renderExamSetup,
+  revision: renderRevision,
   'exam/run': renderExamRun,
   'exam/result': renderExamResult,
   progress: renderMyProgress,
@@ -1235,6 +1237,8 @@ async function renderPractice() {
     <div class="page-head"><div><h1>Create a test</h1><p class="muted">Work through a subject one pass at a time: unused questions first, then your incorrect ones, then mixed blocks. Answers are marked against the official key.</p></div></div>
 
     ${practiceDraftInfo() ? practiceResumeCard(practiceDraftInfo()) : ''}
+    <div class="card tight row-between"><div class="row">${icon('retry')}<div><b>Revision</b><br><span class="muted small">Questions you keep getting wrong or only partly right, from practice and mock exams. Choose by system.</span></div></div>
+      <a class="btn" href="#/revision">${icon('right')}Open</a></div>
     <div class="card tight row-between"><div class="row">${icon('alert')}<div><b>Most missed by the group</b><br><span class="muted small">Up to 20 questions most learners got wrong on their first try. No names or scores are shared.</span></div></div>
       <button class="btn" type="button" id="mostMissed">${icon('right')}Start</button></div>
 
@@ -2174,6 +2178,140 @@ function poolByDisc(meta, pool) {
   return by;
 }
 
+/* =========================================================================
+   Revision: questions this learner keeps missing (wrong or partly right),
+   from practice and mock exams, filtered by system (discipline).
+   ========================================================================= */
+const revKey = () => `rev:${state.profile.id}:${state.setId}`;
+async function loadRevision() {
+  const { data, error } = await sb.rpc('my_revision', { p_set: state.setId });
+  if (error) throw error;
+  return (data || []).map((r) => ({ id: r[0], cat: r[1], type: r[2], n: r[3], wrong: r[4], partial: r[5], right: r[6],
+    missPractice: r[7], missMock: r[8], last: r[9], lastAt: r[10] }));
+}
+async function renderRevision() {
+  const view = shell('revision', loading);
+  let meta, rows;
+  try { [meta, rows] = await Promise.all([loadMeta(), loadRevision()]); }
+  catch (e) { view.innerHTML = `<div class="card empty">${icon('alert')}<h2>Revision isn't available right now</h2><p class="muted">${esc(errMsg(e))}</p></div>`; return; }
+  const discOf = (cat) => meta.topicById.get(cat)?.discipline_id;
+  const discs = meta.disciplines.filter((d) => rows.some((r) => discOf(r.cat) === d.id));
+  const head = `<div class="page-head"><div><h1>Revision</h1><p class="muted">Questions you keep getting wrong or only partly right, from your practice tests and mock exams. Pick the systems you want and revise them again.</p></div></div>`;
+  if (!rows.length) {
+    view.innerHTML = head + `<div class="card empty">${icon('check')}<h2>Nothing to revise yet</h2><p class="muted">Questions you answer wrong or only partly right in practice or mock exams will appear here.</p><a class="btn primary" href="#/practice">${icon('book')}Practise</a></div>`;
+    return;
+  }
+  const prefs = store.get(revKey()) || {};
+  const ui = {
+    min: prefs.min || 2,
+    kinds: prefs.kinds || ['wrong', 'partial'],
+    where: prefs.where || ['practice', 'mock'],
+    skipRight: !!prefs.skipRight,
+    discs: new Set((prefs.discs || discs.map((d) => d.id)).filter((id) => discs.some((d) => d.id === id))),
+    count: prefs.count || 20,
+    mode: prefs.mode || 'tutor',
+  };
+  if (!ui.discs.size) discs.forEach((d) => ui.discs.add(d.id));
+  const misses = (r) => (ui.kinds.includes('wrong') ? r.wrong : 0) + (ui.kinds.includes('partial') ? r.partial : 0);
+  const matchNoSystem = (r) => misses(r) >= ui.min
+    && ((ui.where.includes('practice') && r.missPractice > 0) || (ui.where.includes('mock') && r.missMock > 0))
+    && !(ui.skipRight && r.last === 'right');
+  const matching = () => rows.filter((r) => matchNoSystem(r) && ui.discs.has(discOf(r.cat)));
+  const allMissed = rows.length; const twice = rows.filter((r) => r.wrong + r.partial >= 2).length;
+  const partly = rows.filter((r) => r.partial > 0).length; const fromMock = rows.filter((r) => r.missMock > 0).length;
+
+  view.innerHTML = head + `
+    <div class="grid stats compact">
+      <div class="stat"><span class="label">${icon('alert')}Missed at least once</span><span class="value">${allMissed}</span><span class="hint">questions</span></div>
+      <div class="stat"><span class="label">${icon('retry')}Missed 2 times or more</span><span class="value">${twice}</span><span class="hint">questions</span></div>
+      <div class="stat"><span class="label">${icon('target')}Partly right</span><span class="value">${partly}</span><span class="hint">multi-answer, some options right</span></div>
+      <div class="stat"><span class="label">${icon('exam')}Missed in mock exams</span><span class="value">${fromMock}</span><span class="hint">questions</span></div>
+    </div>
+
+    <section class="card" aria-labelledby="rvw">
+      <fieldset><legend id="rvw">Which questions</legend>
+        <div class="choices four">${[1, 2, 3, 5].map((n) => `<label class="choice"><input type="radio" name="rmin" value="${n}" ${ui.min === n ? 'checked' : ''}><span><b>${n === 1 ? 'Missed at least once' : `Missed ${n}+ times`}</b><small>${n === 1 ? 'Every question you have missed' : n === 2 ? 'Repeated mistakes (suggested)' : n === 3 ? 'Your most stubborn questions' : 'Ones you miss again and again'}</small></span></label>`).join('')}</div>
+      </fieldset>
+      <fieldset style="margin-top:16px"><legend>Count as missed</legend>
+        <div class="choices">
+          <label class="choice"><input type="checkbox" name="rkind" value="wrong" ${ui.kinds.includes('wrong') ? 'checked' : ''}><span><b>Wrong</b><small>No correct option picked</small></span></label>
+          <label class="choice"><input type="checkbox" name="rkind" value="partial" ${ui.kinds.includes('partial') ? 'checked' : ''}><span><b>Partly right</b><small>Multi-answer: some options right, but not all</small></span></label>
+        </div>
+      </fieldset>
+      <fieldset style="margin-top:16px"><legend>Missed in</legend>
+        <div class="choices">
+          <label class="choice"><input type="checkbox" name="rwhere" value="practice" ${ui.where.includes('practice') ? 'checked' : ''}><span><b>Practice tests</b><small>Tutor and exam-mode tests you built</small></span></label>
+          <label class="choice"><input type="checkbox" name="rwhere" value="mock" ${ui.where.includes('mock') ? 'checked' : ''}><span><b>Mock exams</b><small>Weighted mock papers</small></span></label>
+        </div>
+      </fieldset>
+      <label class="choice" style="margin-top:12px"><input type="checkbox" id="rskip" ${ui.skipRight ? 'checked' : ''}><span><b>Skip questions I got right last time</b><small>Leave out questions you have since answered correctly</small></span></label>
+    </section>
+
+    <section class="card" aria-labelledby="rvs">
+      <div class="row-between"><h2 id="rvs">Systems</h2>
+        <div class="btn-row"><button class="btn sm" id="rAll" type="button">Select all</button><button class="btn sm ghost" id="rNone" type="button">Clear</button></div></div>
+      <p class="muted small">Numbers show how many questions match the choices above.</p>
+      <div class="choices four">${discs.map((d) => `<label class="choice"><input type="checkbox" name="rdisc" value="${d.id}" ${ui.discs.has(d.id) ? 'checked' : ''}><span><b>${esc(d.name)}</b><small><span class="num" data-rdc="${d.id}"></span></small></span></label>`).join('')}</div>
+    </section>
+
+    <section class="card" aria-labelledby="rvm">
+      <fieldset><legend id="rvm">How to revise</legend>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="rmode" value="tutor" ${ui.mode === 'tutor' ? 'checked' : ''}><span><b>Tutor</b><small>See the answer and key after each question.</small></span></label>
+          <label class="choice"><input type="radio" name="rmode" value="exam" ${ui.mode === 'exam' ? 'checked' : ''}><span><b>Exam</b><small>Answer them all, then see your score and review.</small></span></label>
+        </div>
+      </fieldset>
+      <h2 style="margin-top:16px">Number of questions</h2>
+      <div class="row">
+        <label class="field" style="max-width:160px;margin:0"><span class="sr">Number of questions</span><input type="number" id="rcount" min="1" max="500" step="1" value="${ui.count}" inputmode="numeric"></label>
+        <div class="btn-row">${[10, 20, 50].map((n) => `<button class="btn sm" type="button" data-rn="${n}">${n}</button>`).join('')}<button class="btn sm" type="button" id="rMax">All</button></div>
+      </div>
+      <p class="help">The questions you have missed most often come first.</p>
+    </section>
+
+    <div class="sticky-start"><div class="start-bar">
+      <span id="rInfo" class="muted" aria-live="polite"></span>
+      <button class="btn primary lg" id="rStart">Start revision ${icon('right')}</button>
+    </div></div>`;
+
+  const save = () => store.set(revKey(), { min: ui.min, kinds: ui.kinds, where: ui.where, skipRight: ui.skipRight, discs: [...ui.discs], count: ui.count, mode: ui.mode });
+  const paint = () => {
+    for (const d of discs) { const n = rows.filter((r) => matchNoSystem(r) && discOf(r.cat) === d.id).length; const el = view.querySelector(`[data-rdc="${d.id}"]`); if (el) el.textContent = `${n} question${n === 1 ? '' : 's'}`; }
+    const m = matching().length; const n = Math.min(ui.count, m);
+    view.querySelector('#rInfo').textContent = m ? `${n} of ${m} matching question${m === 1 ? '' : 's'}` : 'No questions match. Try fewer filters.';
+    view.querySelector('#rStart').disabled = !m || !ui.kinds.length || !ui.where.length;
+  };
+  const vals = (name) => [...view.querySelectorAll(`input[name="${name}"]:checked`)].map((x) => x.value);
+  view.querySelectorAll('input[name="rmin"]').forEach((x) => (x.onchange = () => { ui.min = +x.value; save(); paint(); }));
+  view.querySelectorAll('input[name="rkind"]').forEach((x) => (x.onchange = () => { ui.kinds = vals('rkind'); save(); paint(); }));
+  view.querySelectorAll('input[name="rwhere"]').forEach((x) => (x.onchange = () => { ui.where = vals('rwhere'); save(); paint(); }));
+  view.querySelectorAll('input[name="rmode"]').forEach((x) => (x.onchange = () => { ui.mode = x.value; save(); }));
+  view.querySelectorAll('input[name="rdisc"]').forEach((x) => (x.onchange = () => { ui.discs = new Set(vals('rdisc').map(Number)); save(); paint(); }));
+  view.querySelector('#rskip').onchange = (e) => { ui.skipRight = e.target.checked; save(); paint(); };
+  const setDiscs = (on) => { view.querySelectorAll('input[name="rdisc"]').forEach((x) => (x.checked = on)); ui.discs = new Set(on ? discs.map((d) => d.id) : []); save(); paint(); };
+  view.querySelector('#rAll').onclick = () => setDiscs(true);
+  view.querySelector('#rNone').onclick = () => setDiscs(false);
+  const cnt = view.querySelector('#rcount');
+  const setCount = (n) => { ui.count = Math.max(1, Math.min(500, Math.round(n) || 1)); cnt.value = ui.count; save(); paint(); };
+  cnt.oninput = () => setCount(+cnt.value);
+  view.querySelectorAll('[data-rn]').forEach((b) => (b.onclick = () => setCount(+b.dataset.rn)));
+  view.querySelector('#rMax').onclick = () => setCount(Math.max(1, matching().length));
+  paint();
+
+  view.querySelector('#rStart').onclick = async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try {
+      const picked = matching().sort((a, c) => misses(c) - misses(a) || Date.parse(c.lastAt) - Date.parse(a.lastAt)).slice(0, ui.count);
+      const qs = shuffle(await fetchQuestions(picked.map((r) => r.id)));
+      if (!qs.length) { toast('No questions match.', 'bad'); b.disabled = false; return; }
+      const names = discs.filter((d) => ui.discs.has(d.id)).map((d) => d.name);
+      const label = `Revision · ${names.length === discs.length ? 'all systems' : names.length <= 2 ? names.join(', ') : `${names.length} systems`}`;
+      if (ui.mode === 'exam') await startExamWith(qs, { mode: 'topic', label, timed: false, opts: null });
+      else await startTutor(qs, label, null, true);
+    } catch (err) { b.disabled = false; toast(errMsg(err), 'bad'); }
+  };
+}
+
 async function renderExamSetup() {
   const view = shell('exam', loading);
   const [meta, pool] = await Promise.all([loadMeta(), loadPool(), loadDrafts(true)]);
@@ -2190,7 +2328,7 @@ async function renderExamSetup() {
   const mpool = prefs.mockPool && (prefs.mockPool !== 'incorrect' || nWrong) && (prefs.mockPool !== 'correct' || nRight) ? prefs.mockPool : 'new';
 
   view.innerHTML = `
-    <div class="page-head"><div><h1>Mock exam</h1><p class="muted">A paper built to the official exam weights. Answers are revealed after you submit.</p><p class="muted small">Scoring: single-answer questions score 1 or 0. Multi-answer questions give partial marks: each correct option you pick earns a share, each wrong option takes a share away, and a question can score below 0. Your final mark is out of 10: total marks ÷ number of questions × 10 (lowest 0). You can review your answers afterwards in Progress; answers are kept for your last 3 mock exams.</p></div></div>
+    <div class="page-head"><div><h1>Mock exam</h1><p class="muted">A paper built to the official exam weights. Answers are revealed after you submit.</p><p class="muted small">Scoring: single-answer questions score 1 or 0. Multi-answer questions give partial marks: each correct option you pick earns a share and each wrong option takes a share away, but a question never scores below 0. Your final mark is out of 10: total marks ÷ number of questions × 10 (lowest 0). You can review your answers afterwards in Progress; answers are kept for your last 3 mock exams.</p></div></div>
     ${draft ? `<div class="card tight row-between" style="border-color:var(--warn)"><div class="row">${icon('clock')}<b>You have an unfinished test: ${esc(draft.label || '')}</b></div><div class="btn-row"><a class="btn primary" href="#/exam/run">Resume</a><button class="btn ghost" id="discard">Discard</button></div></div>` : ''}
     <div class="grid two">
       <section class="card" aria-labelledby="es">
@@ -2434,7 +2572,7 @@ async function renderExamResult() {
         <h1>${isMock ? 'Mock exam result' : 'Test result'}</h1>
         ${isMock ? `<p class="final10">Final mark <b>${fmt10(final10)}</b> out of 10 <span class="muted">(${score}%)</span></p>` : ''}
         <p class="muted">${partial ? `${fmtMark(marks)} of ${n} marks · ${right} fully correct` : `${right} of ${n} correct`} · ${mins} min${isMock && prevMock ? ` · previous mock ${fmt10(sess10(prevMock))}/10` : ''}${isMock ? '' : ` · ${esc(ex.label)}`}</p>
-        ${partial ? `<p class="muted small">Multi-answer questions: each correct option you pick earns a share of the mark, and each wrong option takes a share away. A question can score below 0.${isMock ? ' The final mark is your total marks divided by the number of questions, times 10 (lowest 0).' : ''}</p>` : ''}
+        ${partial ? `<p class="muted small">Multi-answer questions: each correct option you pick earns a share of the mark, and each wrong option takes a share away. A question never scores below 0.${isMock ? ' The final mark is your total marks divided by the number of questions, times 10 (lowest 0).' : ''}</p>` : ''}
         ${unsaved ? `<p class="chip bad">${icon('alert')}${unsaved} answers were not saved because of a connection problem.</p>` : ''}
         <div class="btn-row">${isMock ? `<a class="btn primary" href="#/exam">${icon('retry')}Next mock exam</a>` : `${ex.opts ? `<button class="btn primary" id="sameAgain">${icon('retry')}New test, same settings</button>` : ''}<a class="btn" href="#/practice">Create another test</a>`}<a class="btn" href="#/progress">${icon('trend')}See progress</a></div>
       </div></div></section>
