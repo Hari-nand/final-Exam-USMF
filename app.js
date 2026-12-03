@@ -1239,7 +1239,7 @@ async function renderPractice() {
     ${practiceDraftInfo() ? practiceResumeCard(practiceDraftInfo()) : ''}
     <div class="card tight row-between"><div class="row">${icon('retry')}<div><b>Revision</b><br><span class="muted small">Questions you keep getting wrong or only partly right, from practice and mock exams. Choose by system.</span></div></div>
       <a class="btn" href="#/revision">${icon('right')}Open</a></div>
-    <div class="card tight row-between"><div class="row">${icon('alert')}<div><b>Most missed by the group</b><br><span class="muted small">Up to 20 questions most learners got wrong on their first try. No names or scores are shared.</span></div></div>
+    <div class="card tight row-between"><div class="row">${icon('alert')}<div><b>Most missed by the group</b><br><span class="muted small">20 of the questions most learners got wrong on their first try, skipping the ones you have since answered right, so new ones come in as you master them. No names or scores are shared.</span></div></div>
       <button class="btn" type="button" id="mostMissed">${icon('right')}Start</button></div>
 
     <section class="card" aria-labelledby="tm">
@@ -1297,9 +1297,13 @@ async function renderPractice() {
   view.querySelector('#mostMissed').onclick = async (e) => {
     const b = e.currentTarget; b.disabled = true;
     try {
-      const { data, error } = await sb.rpc('most_missed_ids', { p_limit: 20, p_set: state.setId });
+      const [{ data, error }, pool] = await Promise.all([sb.rpc('most_missed_ids', { p_limit: 200, p_set: state.setId }), loadPool()]);
       if (error) throw error;
-      const qs = await fetchQuestions((data || []).map(Number));
+      // Group ranking, most missed first; this learner's questions not yet answered right come first, then the rest.
+      const right = new Set(pool.filter((q) => q.status === 'correct').map((q) => q.id));
+      const ranked = (data || []).map(Number);
+      const pick = [...ranked.filter((id) => !right.has(id)), ...ranked.filter((id) => right.has(id))].slice(0, 20);
+      const qs = await fetchQuestions(pick);
       if (!qs.length) { toast('Not enough answers from the group yet. Try again later.', ''); b.disabled = false; return; }
       await startTutor(shuffle(qs), 'Most missed by the group', null);
     } catch (err) { toast(errMsg(err), 'bad'); b.disabled = false; }
