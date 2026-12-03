@@ -455,7 +455,7 @@ function noticeItems(r) {
 
 /* =========================================================================
    Device check & cookies: everyone consents once (again if the version goes up).
-   Required to use the app. The device details help the admin spot shared accounts.
+   Required to use the app. Device details are kept for account security and the sign-in record.
    ========================================================================= */
 const DEVICE_CONSENT_VERSION = 1;
 const needsDeviceConsent = () => !!state.profile && 'device_consent_version' in state.profile && (state.profile.device_consent_version || 0) < DEVICE_CONSENT_VERSION;
@@ -526,7 +526,7 @@ async function recordDevice(force = false) {
 function renderDeviceConsent() {
   const first = (state.profile.full_name || '').split(' ')[0];
   const items = [
-    ['shield', 'Why we ask', 'To keep accounts personal, the app recognises the devices you use it on. This helps the admin spot an account being shared.'],
+    ['shield', 'Why we ask', 'To keep accounts secure, the app recognises the devices you use it on and keeps a record of your sign-ins.'],
     ['user', 'What is collected from your device', 'Your browser and operating system, device model, screen size, language, time zone, number of processor cores and memory, graphics card, and a device fingerprint built from these. We also record the approximate country and IP address of each visit.'],
     ['book', 'Cookies and stored data', 'The app saves a cookie with a random device ID, and keeps your settings in the browser. The admin can see what the app stores on your device. Your password and sign-in details are always hidden.'],
     ['eye', 'Who can see it', 'Only the admin. It is used only for account security and is deleted 90 days after you last use a device.'],
@@ -3159,24 +3159,6 @@ async function loadLoginEvents(days = 30, userId = null) {
   return data;
 }
 
-/** Signs that an account may be shared, from the last 7 days of sign-ins. */
-function sharingFlags(events) {
-  const week = Date.now() - 7 * 86400000;
-  const ev = events.filter((e) => new Date(e.at).getTime() >= week);
-  const out = [];
-  const switches = ev.filter((e) => e.event === 'replaced_other').length;
-  const countries = [...new Set(ev.filter((e) => e.event === 'login' && e.country).map((e) => e.country))];
-  const devices = [...new Set(ev.filter((e) => e.event === 'login' && e.device).map((e) => e.device))];
-  const ips = [...new Set(ev.filter((e) => e.event === 'login' && e.ip).map((e) => e.ip))];
-  const blocked = ev.filter((e) => e.event === 'blocked_location' || e.event === 'blocked_country').length;
-  if (switches >= 3) out.push(`${switches} device take-overs`);
-  if (countries.length >= 2) out.push(`signed in from ${countries.join(', ')}`);
-  if (blocked) out.push(`${blocked} blocked sign-in${blocked > 1 ? 's' : ''} from a new country`);
-  if (devices.length >= 3) out.push(`${devices.length} different devices`);
-  if (ips.length >= 6) out.push(`${ips.length} different networks`);
-  return out;
-}
-
 function eventsTable(events, names = null) {
   if (!events.length) return '<p class="muted">No sign-ins recorded yet.</p>';
   return `<div class="table-wrap"><table><thead><tr><th>When</th>${names ? '<th>Learner</th>' : ''}<th>Event</th><th>Device</th><th>Country</th><th>IP address</th></tr></thead><tbody>
@@ -3194,28 +3176,17 @@ async function renderAdminSecurity() {
   const settingsRes = await sb.from('security_settings').select('*').maybeSingle();
   if (settingsRes.error && missingInDb(settingsRes.error)) { view.innerHTML = adminTabs('security') + notEnabledCard(); return; }
   const c = check(settingsRes);
-  const [profiles, events, active, audit, devRows] = await Promise.all([
+  const [profiles, events, active, audit] = await Promise.all([
     sb.from('profiles').select('id,full_name,email,role').then(check),
     loadLoginEvents(30),
     sb.from('user_sessions').select('session_id,user_id,device,ip,country,started_at,last_seen').is('ended_at', null).order('last_seen', { ascending: false }).then(check),
     sb.from('admin_audit').select('id,at,actor,action,target,detail').order('at', { ascending: false }).limit(100).then(({ data, error }) => (error ? null : data)),
-    sb.from('devices').select('user_id,fingerprint,device_id,label,last_seen').then(({ data, error }) => (error ? [] : data)),
   ]);
   const names = new Map(profiles.map((p) => [p.id, p.full_name || p.email]));
   const freshCut = Date.now() - Math.max(c.idle_minutes || 60, 5) * 60000;
   const online = active.filter((s) => new Date(s.last_seen).getTime() > freshCut);
   const seenCountries = [...new Set(events.filter((e) => e.country).map((e) => e.country))];
   const opt = (vals, cur, unit) => vals.map((v) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${v === 0 ? 'Off' : `${v} ${unit}${v === 1 ? '' : 's'}`}</option>`).join('');
-  const flagged = profiles.map((p) => ({ p, f: sharingFlags(events.filter((e) => e.user_id === p.id)) })).filter((x) => x.f.length);
-  // Devices that more than one account has used (same fingerprint or same device cookie)
-  const groups = new Map();
-  for (const d of devRows) for (const k of [d.fingerprint, d.device_id && 'c:' + d.device_id].filter(Boolean)) { if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); }
-  const sharedDevs = []; const seenSets = new Set();
-  for (const list of groups.values()) {
-    const users = [...new Set(list.map((d) => d.user_id))]; if (users.length < 2) continue;
-    const key = users.sort().join(','); if (seenSets.has(key)) continue; seenSets.add(key);
-    sharedDevs.push({ users, label: list[0].label, last: list.map((d) => d.last_seen).sort().pop() });
-  }
 
   view.innerHTML = `${adminTabs('security')}
     <h1>Security</h1>
@@ -3233,13 +3204,7 @@ async function renderAdminSecurity() {
         <div class="row-between" style="margin-top:12px"><span class="muted small">Last changed ${fmtDate(c.updated_at)}</span><button class="btn primary">Save rules</button></div>
       </form>
       <section class="card">
-        <h2>Possible account sharing <span class="muted small">(last 7 days)</span></h2>
-        ${flagged.length ? `<ul class="flags">${flagged.map((x) => `<li><a href="#/admin/learner/${x.p.id}">${esc(x.p.full_name || x.p.email)}</a><br><span class="muted small">${esc(x.f.join(' · '))}</span></li>`).join('')}</ul>`
-          : '<p class="muted">Nothing unusual. Learners are flagged here after repeated device take-overs, sign-ins from several countries or many devices, or blocked sign-ins.</p>'}
-        <h2 style="margin-top:24px">Devices used by more than one account</h2>
-        ${sharedDevs.length ? `<ul class="flags">${sharedDevs.map((x) => `<li>${icon('alert')} <b>${esc(x.label || 'A device')}</b> · last seen ${fmtDate(x.last)}<br>${x.users.map((u) => `<a href="#/admin/learner/${u}">${esc(names.get(u) || 'Unknown')}</a>`).join(', ')}</li>`).join('')}</ul>`
-          : '<p class="muted">None. A device shows up here when two or more accounts sign in on it (same fingerprint or same device cookie).</p>'}
-        <h2 style="margin-top:24px">Signed in now</h2>
+        <h2>Signed in now</h2>
         ${online.length ? `<div class="table-wrap"><table><thead><tr><th>Learner</th><th>Device</th><th>Country</th><th>Last active</th><th></th></tr></thead><tbody>
           ${online.map((s) => `<tr><td>${esc(names.get(s.user_id) || '–')}</td><td>${esc(s.device || '–')}</td><td>${esc(s.country || '–')}</td><td>${fmtDate(s.last_seen)}</td>
             <td class="n">${s.user_id === state.profile.id ? '' : `<button class="btn sm" data-out="${s.user_id}">Sign out</button>`}</td></tr>`).join('')}</tbody></table></div>`
@@ -3364,8 +3329,8 @@ async function renderAdminLearners() {
           <td class="n">${mocks.length ? pct(mocks[mocks.length - 1].correct, mocks[mocks.length - 1].answered) : '–'}</td>
           <td>${p.role === 'admin' ? '<span class="muted small">All sets</span>' : accessOf(p.id).map((id) => `<span class="chip">${esc(setName.get(id) || '?')}</span>`).join(' ') || '<span class="chip warn">None</span>'}</td>
           <td><div data-presence="${p.id}"></div><span class="small">${fmtDate(last)}</span></td>${events ? (() => {
-            const mine = events.filter((e) => e.user_id === p.id); const lastIn = mine.find((e) => e.event === 'login'); const fl = sharingFlags(mine);
-            return `<td>${lastIn ? `${esc(lastIn.device || '')}${lastIn.country ? ' · ' + esc(lastIn.country) : ''}<br><span class="muted small">${fmtDate(lastIn.at)}</span>` : '<span class="muted">–</span>'}${fl.length ? `<br><span class="chip bad" title="${esc(fl.join(' · '))}">${icon('alert')}Possible sharing</span>` : ''}</td>`;
+            const mine = events.filter((e) => e.user_id === p.id); const lastIn = mine.find((e) => e.event === 'login');
+            return `<td>${lastIn ? `${esc(lastIn.device || '')}${lastIn.country ? ' · ' + esc(lastIn.country) : ''}<br><span class="muted small">${fmtDate(lastIn.at)}</span>` : '<span class="muted">–</span>'}</td>`;
           })() : ''}<td>${p.active ? '<span class="chip ok">Enabled</span>' : '<span class="chip">Disabled</span>'}${'notice_version' in p && p.notice_version < NOTICE_VERSION ? '<br><span class="chip warn">Notice not accepted</span>' : ''}</td></tr>`;
       }).join('')}</tbody></table></div></section>`;
 
@@ -3413,19 +3378,7 @@ async function renderAdminLearners() {
 async function loadDevices(userId) {
   const { data, error } = await sb.from('devices').select('*').eq('user_id', userId).order('last_seen', { ascending: false });
   if (error) return missingInDb(error) ? null : [];
-  const fps = data.map((d) => d.fingerprint); const ids = data.map((d) => d.device_id).filter(Boolean);
-  let others = [];
-  if (fps.length) {
-    const [a, b] = await Promise.all([
-      sb.from('devices').select('user_id,fingerprint,device_id').in('fingerprint', fps).neq('user_id', userId),
-      ids.length ? sb.from('devices').select('user_id,fingerprint,device_id').in('device_id', ids).neq('user_id', userId) : { data: [] },
-    ]);
-    others = [...(a.data || []), ...(b.data || [])];
-  }
-  const uids = [...new Set(others.map((o) => o.user_id))];
-  const people = uids.length ? check(await sb.from('profiles').select('id,full_name,email').in('id', uids)) : [];
-  const name = new Map(people.map((x) => [x.id, x.full_name || x.email]));
-  return data.map((d) => ({ ...d, shared: [...new Set(others.filter((o) => o.fingerprint === d.fingerprint || (d.device_id && o.device_id === d.device_id)).map((o) => name.get(o.user_id) || 'Another account'))] }));
+  return data;
 }
 const DETAIL_LABELS = [['browser_os', 'Browser and system'], ['model', 'Device model'], ['os_version', 'System version'], ['architecture', 'Architecture'], ['screen', 'Screen'], ['pixel_ratio', 'Pixel ratio'], ['colour_depth', 'Colour depth'],
   ['languages', 'Languages'], ['time_zone', 'Time zone'], ['cpu_cores', 'Processor cores'], ['memory_gb', 'Memory (GB)'], ['touch_points', 'Touch points'], ['gpu', 'Graphics'], ['connection', 'Connection'],
@@ -3438,7 +3391,7 @@ function devicesCard(p, devs) {
     <p class="small">${consent}</p>
     ${!devs.length ? '<p class="muted">No devices recorded yet.</p>' : `<ol class="tickets">${devs.map((d) => { const x = d.details || {}; return `<li><details class="card ticket device">
       <summary><div class="row-between"><span><b>${esc(d.label || x.browser_os || 'Device')}</b> <span class="muted small">${esc(x.screen || '')}${x.time_zone ? ' · ' + esc(x.time_zone) : ''}</span></span>
-        <span>${d.shared.length ? `<span class="chip bad">${icon('alert')}Also used by ${esc(d.shared.join(', '))}</span> ` : ''}<span class="chip">${d.times_seen} visit${d.times_seen === 1 ? '' : 's'}</span></span></div>
+        <span><span class="chip">${d.times_seen} visit${d.times_seen === 1 ? '' : 's'}</span></span></div>
         <span class="muted small">First seen ${esc(fmtDate(d.first_seen))} · last seen ${esc(fmtDate(d.last_seen))}${d.last_country ? ` from ${esc(countryName(d.last_country))}` : ''}${d.last_ip ? ` (${esc(d.last_ip)})` : ''} · fingerprint ${esc(d.fingerprint.slice(0, 12))}…</span></summary>
       <h3 class="small">All details</h3>
       <div class="table-wrap"><table class="kv"><tbody>${DETAIL_LABELS.filter(([k]) => k in x).map(([k, l]) => `<tr><th>${l}</th><td>${val(x[k])}</td></tr>`).join('')}
@@ -3476,7 +3429,6 @@ async function renderAdminLearner(id) {
   const [{ html, sessions }, events, secSettings, devs] = await Promise.all([progressHTML(id), loadLoginEvents(30, id),
     sb.from('security_settings').select('country_lock_hours').maybeSingle().then((r) => r.data, () => null),
     loadDevices(id)]);
-  const flags = events ? sharingFlags(events) : [];
   const lockOn = secSettings && secSettings.country_lock_hours > 0;
   const allowed = p.location_ok_until && new Date(p.location_ok_until) > new Date();
   view.innerHTML = `${adminTabs('learners')}
@@ -3497,7 +3449,6 @@ async function renderAdminLearner(id) {
         <div class="btn-row">${lockOn && !self ? `<button class="btn sm" id="allowLoc" ${allowed ? 'disabled' : ''}>${allowed ? `New country allowed until ${new Date(p.location_ok_until).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}` : 'Allow a new country for 24 h'}</button>` : ''}
         ${self ? '' : '<button class="btn sm" id="signOutAll">Sign out of all devices</button>'}</div></div>
       ${'notice_version' in p ? `<p class="small">${p.notice_version >= NOTICE_VERSION ? `${icon('check')} Accepted the security notice (version ${p.notice_version}) ${fmtDate(p.notice_accepted_at)}.` : `${icon('alert')} Has not accepted the security notice yet. They will be asked at their next sign-in.`}</p>` : ''}
-      ${flags.length ? `<p class="chip bad">${icon('alert')}Possible sharing in the last 7 days: ${esc(flags.join(' · '))}</p>` : '<p class="muted small">No signs of account sharing in the last 7 days.</p>'}
       ${eventsTable(events.slice(0, 30))}</section>` : ''}
     ${devicesCard(p, devs)}`;
   paintSetAccess(view.querySelector('#setAccess'), p);
