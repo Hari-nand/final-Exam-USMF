@@ -784,6 +784,7 @@ const routes = {
   session: renderSession,
   exam: renderExamSetup,
   revision: renderRevision,
+  correct: renderCorrect,
   'exam/run': renderExamRun,
   'exam/result': renderExamResult,
   progress: renderMyProgress,
@@ -1239,6 +1240,8 @@ async function renderPractice() {
     ${practiceDraftInfo() ? practiceResumeCard(practiceDraftInfo()) : ''}
     <div class="card tight row-between"><div class="row">${icon('retry')}<div><b>Revision</b><br><span class="muted small">Questions you keep getting wrong or only partly right, from practice and mock exams. Choose by system.</span></div></div>
       <a class="btn" href="#/revision">${icon('right')}Open</a></div>
+    <div class="card tight row-between"><div class="row">${icon('check')}<div><b>Correct answers</b><br><span class="muted small">Every question you have answered right, from practice and mock exams. Read them with the answer shown, or test yourself again.</span></div></div>
+      <a class="btn" href="#/correct">${icon('right')}Open</a></div>
     <div class="card tight row-between"><div class="row">${icon('alert')}<div><b>Most missed by the group</b><br><span class="muted small">20 of the questions most learners got wrong on their first try, skipping the ones you have since answered right, so new ones come in as you master them. No names or scores are shared.</span></div></div>
       <button class="btn" type="button" id="mostMissed">${icon('right')}Start</button></div>
 
@@ -2200,7 +2203,7 @@ async function renderRevision() {
   catch (e) { view.innerHTML = `<div class="card empty">${icon('alert')}<h2>Revision isn't available right now</h2><p class="muted">${esc(errMsg(e))}</p></div>`; return; }
   const discOf = (cat) => meta.topicById.get(cat)?.discipline_id;
   const discs = meta.disciplines.filter((d) => rows.some((r) => discOf(r.cat) === d.id));
-  const head = `<div class="page-head"><div><h1>Revision</h1><p class="muted">Questions you keep getting wrong or only partly right, from your practice tests and mock exams. Pick the systems you want and revise them again.</p></div></div>`;
+  const head = `<div class="page-head"><div><h1>Revision</h1><p class="muted">Questions you keep getting wrong or only partly right, from your practice tests and mock exams. Pick the systems you want and revise them again.</p></div><a class="btn" href="#/correct">${icon('check')}Correct answers</a></div>`;
   if (!rows.length) {
     view.innerHTML = head + `<div class="card empty">${icon('check')}<h2>Nothing to revise yet</h2><p class="muted">Questions you answer wrong or only partly right in practice or mock exams will appear here.</p><a class="btn primary" href="#/practice">${icon('book')}Practise</a></div>`;
     return;
@@ -2310,6 +2313,184 @@ async function renderRevision() {
       if (!qs.length) { toast('No questions match.', 'bad'); b.disabled = false; return; }
       const names = discs.filter((d) => ui.discs.has(d.id)).map((d) => d.name);
       const label = `Revision · ${names.length === discs.length ? 'all systems' : names.length <= 2 ? names.join(', ') : `${names.length} systems`}`;
+      if (ui.mode === 'exam') await startExamWith(qs, { mode: 'topic', label, timed: false, opts: null });
+      else await startTutor(qs, label, null, true);
+    } catch (err) { b.disabled = false; toast(errMsg(err), 'bad'); }
+  };
+}
+
+/* =========================================================================
+   Correct answers: every question this learner has answered right, from
+   practice and mock exams. Read them through with the key shown (or hidden
+   until tapped), or test yourself on them again.
+   ========================================================================= */
+const corKey = () => `cor:${state.profile.id}:${state.setId}`;
+async function loadCorrect() {
+  const { data, error } = await sb.rpc('my_correct', { p_set: state.setId });
+  if (error) throw error;
+  return (data || []).map((r) => ({ id: r[0], cat: r[1], type: r[2], n: r[3], right: r[4], rightPractice: r[5],
+    rightMock: r[6], missed: r[7], last: r[8], lastAt: r[9] }));
+}
+const COR_SHOW = [
+  ['all', 'All of them', 'Every question you have answered right'],
+  ['always', 'Right every time', 'Never missed'],
+  ['mixed', 'Right, but also missed', 'Easy to mix up with similar questions'],
+  ['slipped', 'Last answer was wrong', 'You knew it once, then missed it'],
+];
+async function renderCorrect() {
+  const view = shell('revision', loading);
+  let meta, rows;
+  try { [meta, rows] = await Promise.all([loadMeta(), loadCorrect()]); }
+  catch (e) { view.innerHTML = `<div class="card empty">${icon('alert')}<h2>Correct answers aren't available right now</h2><p class="muted">${esc(errMsg(e))}</p></div>`; return; }
+  const discOf = (cat) => meta.topicById.get(cat)?.discipline_id;
+  const discs = meta.disciplines.filter((d) => rows.some((r) => discOf(r.cat) === d.id));
+  const discRank = new Map(meta.disciplines.map((d, i) => [d.id, i]));
+  const head = `<div class="page-head"><div><a class="small" href="#/revision">${icon('left')}Revision</a><h1>Correct answers</h1><p class="muted">Every question you have answered right, from practice tests and mock exams. Read them through with the answer shown, or test yourself on them again, so similar questions don't get mixed up.</p></div></div>`;
+  if (!rows.length) {
+    view.innerHTML = head + `<div class="card empty">${icon('check')}<h2>No correct answers yet</h2><p class="muted">Questions you answer right in practice or mock exams will appear here.</p><a class="btn primary" href="#/practice">${icon('book')}Practise</a></div>`;
+    return;
+  }
+  const prefs = store.get(corKey()) || {};
+  const ui = {
+    show: COR_SHOW.some(([v]) => v === prefs.show) ? prefs.show : 'all',
+    where: prefs.where || ['practice', 'mock'],
+    discs: new Set((prefs.discs || discs.map((d) => d.id)).filter((id) => discs.some((d) => d.id === id))),
+    hide: !!prefs.hide,
+    count: prefs.count || 20,
+    mode: prefs.mode || 'tutor',
+  };
+  if (!ui.discs.size) discs.forEach((d) => ui.discs.add(d.id));
+  const showOk = (r) => ui.show === 'all' || (ui.show === 'always' && !r.missed) || (ui.show === 'mixed' && r.missed > 0) || (ui.show === 'slipped' && r.last !== 'right');
+  const matchNoSystem = (r) => showOk(r) && ((ui.where.includes('practice') && r.rightPractice > 0) || (ui.where.includes('mock') && r.rightMock > 0));
+  const matching = () => rows.filter((r) => matchNoSystem(r) && ui.discs.has(discOf(r.cat)))
+    .sort((a, b) => (discRank.get(discOf(a.cat)) ?? 999) - (discRank.get(discOf(b.cat)) ?? 999) || a.cat - b.cat || a.id - b.id);
+  const nMock = rows.filter((r) => r.rightMock > 0).length;
+  const nMixed = rows.filter((r) => r.missed > 0).length;
+  const nSlip = rows.filter((r) => r.last !== 'right').length;
+
+  view.innerHTML = head + `
+    <div class="grid stats compact">
+      <div class="stat"><span class="label">${icon('check')}Answered right</span><span class="value">${rows.length}</span><span class="hint">questions, at least once</span></div>
+      <div class="stat"><span class="label">${icon('exam')}Right in mock exams</span><span class="value">${nMock}</span><span class="hint">questions</span></div>
+      <div class="stat"><span class="label">${icon('retry')}Right, but also missed</span><span class="value">${nMixed}</span><span class="hint">questions</span></div>
+      <div class="stat"><span class="label">${icon('alert')}Last answer was wrong</span><span class="value">${nSlip}</span><span class="hint">questions</span></div>
+    </div>
+
+    <section class="card" aria-labelledby="cw">
+      <fieldset><legend id="cw">Which questions</legend>
+        <div class="choices four">${COR_SHOW.map(([v, t, s]) => `<label class="choice"><input type="radio" name="cshow" value="${v}" ${ui.show === v ? 'checked' : ''}><span><b>${t}</b><small>${s}</small></span></label>`).join('')}</div>
+      </fieldset>
+      <fieldset style="margin-top:16px"><legend>Answered right in</legend>
+        <div class="choices">
+          <label class="choice"><input type="checkbox" name="cwhere" value="practice" ${ui.where.includes('practice') ? 'checked' : ''}><span><b>Practice tests</b><small>Tutor and exam-mode tests you built</small></span></label>
+          <label class="choice"><input type="checkbox" name="cwhere" value="mock" ${ui.where.includes('mock') ? 'checked' : ''}><span><b>Mock exams</b><small>Weighted mock papers</small></span></label>
+        </div>
+      </fieldset>
+    </section>
+
+    <section class="card" aria-labelledby="cs">
+      <div class="row-between"><h2 id="cs">Systems</h2>
+        <div class="btn-row"><button class="btn sm" id="cAll" type="button">Select all</button><button class="btn sm ghost" id="cNone" type="button">Clear</button></div></div>
+      <p class="muted small">Numbers show how many questions match the choices above.</p>
+      <div class="choices four">${discs.map((d) => `<label class="choice"><input type="checkbox" name="cdisc" value="${d.id}" ${ui.discs.has(d.id) ? 'checked' : ''}><span><b>${esc(d.name)}</b><small><span class="num" data-cdc="${d.id}"></span></small></span></label>`).join('')}</div>
+    </section>
+
+    <div class="grid two">
+      <section class="card" aria-labelledby="cr">
+        <h2 id="cr">Read through</h2>
+        <p class="muted small">Each question with its correct answer, grouped by system. Nothing is scored.</p>
+        <label class="choice" style="margin:12px 0"><input type="checkbox" id="chide" ${ui.hide ? 'checked' : ''}><span><b>Hide answers until I tap</b><small>Recall the answer first, then check it</small></span></label>
+        <button class="btn primary block" id="cRead" type="button">${icon('eye')}Show the questions</button>
+      </section>
+      <section class="card" aria-labelledby="ct">
+        <h2 id="ct">Test me again</h2>
+        <div class="choices" style="margin-top:8px">
+          <label class="choice"><input type="radio" name="cmode" value="tutor" ${ui.mode === 'tutor' ? 'checked' : ''}><span><b>Tutor</b><small>Answer shown after each question</small></span></label>
+          <label class="choice"><input type="radio" name="cmode" value="exam" ${ui.mode === 'exam' ? 'checked' : ''}><span><b>Exam</b><small>Score and review at the end</small></span></label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <label class="field" style="max-width:120px;margin:0"><span class="sr">Number of questions</span><input type="number" id="ccount" min="1" max="500" step="1" value="${ui.count}" inputmode="numeric"></label>
+          <div class="btn-row">${[10, 20, 50].map((n) => `<button class="btn sm" type="button" data-cn="${n}">${n}</button>`).join('')}<button class="btn sm" type="button" id="cMax">All</button></div>
+        </div>
+        <button class="btn block" id="cTest" type="button" style="margin-top:12px">${icon('retry')}Start</button>
+      </section>
+    </div>
+    <p id="cInfo" class="muted" aria-live="polite"></p>
+    <div id="cList"></div>`;
+
+  const list = view.querySelector('#cList');
+  const save = () => store.set(corKey(), { show: ui.show, where: ui.where, discs: [...ui.discs], hide: ui.hide, count: ui.count, mode: ui.mode });
+  const paint = () => {
+    for (const d of discs) { const n = rows.filter((r) => matchNoSystem(r) && discOf(r.cat) === d.id).length; const el = view.querySelector(`[data-cdc="${d.id}"]`); if (el) el.textContent = `${n} question${n === 1 ? '' : 's'}`; }
+    const m = matching().length;
+    view.querySelector('#cInfo').textContent = m ? `${m} matching question${m === 1 ? '' : 's'}` : 'No questions match. Try fewer filters.';
+    view.querySelector('#cRead').disabled = !m; view.querySelector('#cTest').disabled = !m;
+    list.innerHTML = '';
+  };
+  const vals = (name) => [...view.querySelectorAll(`input[name="${name}"]:checked`)].map((x) => x.value);
+  view.querySelectorAll('input[name="cshow"]').forEach((x) => (x.onchange = () => { ui.show = x.value; save(); paint(); }));
+  view.querySelectorAll('input[name="cwhere"]').forEach((x) => (x.onchange = () => { ui.where = vals('cwhere'); save(); paint(); }));
+  view.querySelectorAll('input[name="cdisc"]').forEach((x) => (x.onchange = () => { ui.discs = new Set(vals('cdisc').map(Number)); save(); paint(); }));
+  view.querySelectorAll('input[name="cmode"]').forEach((x) => (x.onchange = () => { ui.mode = x.value; save(); }));
+  view.querySelector('#chide').onchange = (e) => { ui.hide = e.target.checked; save(); list.querySelectorAll('.cor-q').forEach((c) => c.classList.toggle('hidden-key', ui.hide)); };
+  const setDiscs = (on) => { view.querySelectorAll('input[name="cdisc"]').forEach((x) => (x.checked = on)); ui.discs = new Set(on ? discs.map((d) => d.id) : []); save(); paint(); };
+  view.querySelector('#cAll').onclick = () => setDiscs(true);
+  view.querySelector('#cNone').onclick = () => setDiscs(false);
+  const cnt = view.querySelector('#ccount');
+  const setCount = (n) => { ui.count = Math.max(1, Math.min(500, Math.round(n) || 1)); cnt.value = ui.count; save(); };
+  cnt.oninput = () => setCount(+cnt.value);
+  view.querySelectorAll('[data-cn]').forEach((b) => (b.onclick = () => setCount(+b.dataset.cn)));
+  view.querySelector('#cMax').onclick = () => setCount(Math.max(1, matching().length));
+  paint();
+
+  // Read through: questions in the bank's own option order, key highlighted, 25 at a time.
+  const PAGE = 25;
+  const card = (r, q) => {
+    const t = meta.topicById.get(q.category_id); const d = t && meta.discById.get(t.discipline_id);
+    const key = new Set(q.correct || []);
+    const record = `Right ${r.right} of ${r.n}${r.rightMock ? ` · ${r.rightMock} in mock exams` : ''} · last time ${r.last === 'right' ? 'right' : r.last === 'partial' ? 'partly right' : 'wrong'}`;
+    return `<li class="card rv-q cor-q ${r.last === 'right' ? 'rv-right' : r.last === 'partial' ? 'rv-partial' : 'rv-wrong'}${ui.hide ? ' hidden-key' : ''}">
+      <div class="row-between"><span>${d ? `<span class="chip pri">${esc(d.name)}</span>` : ''} ${t && (!d || t.name !== d.name) ? `<span class="chip">${esc(t.name)}</span>` : ''} <span class="chip">${q.qtype}</span> <span class="chip">#${q.id}</span></span>${reportBtn(q, q.options.map((_, i) => i))}</div>
+      <p class="rv-text">${esc(q.question)}</p>
+      <ol class="rv-opts">${q.options.map((o, i) => `<li class="${key.has(i) ? 'hit' : ''}"><b>${LETTERS[i]}</b> <span>${esc(o)}</span>${key.has(i) ? `<span class="rv-tag">${icon('check')}Correct answer</span>` : ''}</li>`).join('')}</ol>
+      <button class="btn sm show-key" type="button">${icon('eye')}Show answer</button>
+      ${q.explanation ? `<p class="small cor-expl"><b>Explanation:</b> ${esc(q.explanation)}</p>` : ''}
+      <p class="small muted">${record}</p>
+    </li>`;
+  };
+  let shown = [];
+  const more = async (btn) => {
+    const pick = shown.slice(list.querySelectorAll('.cor-q').length, list.querySelectorAll('.cor-q').length + PAGE);
+    if (btn) btn.disabled = true;
+    try {
+      const qs = await fetchQuestions(pick.map((r) => r.id));
+      const byId = new Map(qs.map((q) => [q.id, q]));
+      list.querySelector('ol.cor-list').insertAdjacentHTML('beforeend', pick.filter((r) => byId.has(r.id)).map((r) => card(r, byId.get(r.id))).join(''));
+      const left = shown.length - list.querySelectorAll('.cor-q').length;
+      list.querySelector('#cMore').hidden = left <= 0;
+      list.querySelector('#cMore').innerHTML = `Show ${Math.min(PAGE, left)} more (${left} left)`;
+    } catch (e) { toast(errMsg(e), 'bad'); }
+    if (btn) btn.disabled = false;
+  };
+  view.querySelector('#cRead').onclick = async (e) => {
+    shown = matching();
+    list.innerHTML = `<h2 style="margin-top:24px">Read through · ${shown.length} question${shown.length === 1 ? '' : 's'}</h2><ol class="cor-list" style="list-style:none;padding:0;display:grid;gap:12px"></ol><button class="btn block" id="cMore" type="button" hidden></button>`;
+    list.querySelector('#cMore').onclick = (ev) => more(ev.currentTarget);
+    const btn = e.currentTarget; btn.disabled = true;
+    await more();
+    btn.disabled = false;
+    list.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  list.addEventListener('click', (e) => { const b = e.target.closest('.show-key'); if (b) b.closest('.cor-q').classList.remove('hidden-key'); });
+
+  view.querySelector('#cTest').onclick = async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try {
+      const picked = shuffle(matching()).slice(0, ui.count);
+      const qs = shuffle(await fetchQuestions(picked.map((r) => r.id)));
+      if (!qs.length) { toast('No questions match.', 'bad'); b.disabled = false; return; }
+      const names = discs.filter((d) => ui.discs.has(d.id)).map((d) => d.name);
+      const label = `Correct answers · ${names.length === discs.length ? 'all systems' : names.length <= 2 ? names.join(', ') : `${names.length} systems`}`;
       if (ui.mode === 'exam') await startExamWith(qs, { mode: 'topic', label, timed: false, opts: null });
       else await startTutor(qs, label, null, true);
     } catch (err) { b.disabled = false; toast(errMsg(err), 'bad'); }

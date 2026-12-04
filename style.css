@@ -542,3 +542,9 @@ label.choice.inline { display: inline-flex; gap: 6px; align-items: center; margi
   .grid.stats.compact .stat .value { font-size: 1.5rem; }
   .grid.stats.compact .stat .label { font-size: .8125rem; }
 }
+
+/* Correct answers: hide the key until tapped */
+.cor-q .show-key { display: none; }
+.cor-q.hidden-key .show-key { display: inline-flex; margin-bottom: 8px; }
+.cor-q.hidden-key .rv-opts li.hit { background: none; border-color: transparent; }
+.cor-q.hidden-key .rv-opts .rv-tag, .cor-q.hidden-key .cor-expl { display: none; }
