@@ -423,6 +423,8 @@ ul.flags li { padding: 10px 12px; border: 1px solid var(--line); border-left: 3p
 .cd-today { display: flex; align-items: center; gap: 6px; font-weight: 700; color: var(--ok); }
 .cd-quote { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: var(--space-3); border-left: 3px solid var(--primary); background: var(--primary-soft); border-radius: var(--radius-sm); font-style: italic; color: var(--text-strong); }
 .cd-quote svg.i { flex: none; margin-top: 2px; color: var(--primary); }
+/* Final 3 days: the days number turns red. Last 24 hours: every number turns red. */
+.cd-near .cd-unit:first-child b, .cd-urgent .cd-unit b { color: var(--bad); }
 .modal.countdown { max-width: 600px; }
 .modal.countdown .btn-row { margin-top: var(--space-4); justify-content: flex-end; }
 

@@ -971,24 +971,46 @@ const EXAMS = [
   { key: 'final', name: 'Final exam', at: '2026-12-07T08:00:00+02:00' },
 ];
 const EXAM_DAY_MS = 12 * 3600e3; // after the start time, show "today" for 12 hours, then "done"
+// Final days before the exam: revise, don't cram.
 const QUOTES = [
-  'Every question you answer today is one less surprise on exam day.',
-  'Six years of work got you here. A few more focused days will carry you through.',
-  'Do not aim for perfect. Aim for one more topic than yesterday.',
-  'Your wrong answers are your best teachers. Review them, then move on.',
-  'Small, steady sessions beat one long panic. Keep showing up.',
-  'You already know more than you think. Now prove it to yourself, one block at a time.',
-  'Calm mind, clear reading, one option at a time.',
-  'Future patients are the reason. This exam is just a step on the way.',
-  'Progress, not pressure. Do the next question.',
-  'Tired is normal. Quitting is optional. Rest well, then come back stronger.',
-  'Discipline today, a white coat with your name on it tomorrow.',
-  'Read the whole question, trust your preparation, and keep going.',
-  'Hard topics shrink every time you face them.',
-  'The finish line is close. Finish like you started: with purpose.',
+  'No new topics now. Review what you have already learned and let it settle.',
+  'Open Revision. The questions you missed before are worth the most right now.',
+  'Read every question to the last word. Marks are lost to the last line, not to knowledge.',
+  'Short focused blocks, short breaks. You remember more when you rest in between.',
+  'You have done the work. These last days are for polishing, not for panic.',
+  'Go through Correct answers too. Confidence is part of your preparation.',
+  'When two options look alike, go back to the exact words of the question.',
+  'Sleep is revision your brain does for you. Protect it.',
+  'Eat properly, drink water, step outside for a few minutes. Your body is studying too.',
+  'Compare yourself with yesterday, not with anyone else.',
+  'A calm hour of review beats three anxious ones.',
+  'On multiple-answer questions, judge each option on its own: true or false.',
 ];
-const quoteOfDay = () => QUOTES[Math.floor((Date.now() + 2 * 3600e3) / 864e5) % QUOTES.length];
+// The last day: rest, logistics and a calm mind.
+const QUOTES_LAST_DAY = [
+  'Tonight: a light review, everything ready for the morning, and a full night\'s sleep.',
+  'Get everything you need for tomorrow ready tonight, so the morning is only about the exam.',
+  'You don\'t need to know everything. You need to stay calm and use what you know.',
+  'Tomorrow, read slowly, answer steadily, and don\'t let one hard question shake the next.',
+  'Trust your preparation. You have answered thousands of questions to get here.',
+  'Breathe, read, decide, move on. Repeat until the last question.',
+];
+const QUOTE_EVERY_MS = 2 * 3600e3; // a new quote every 2 hours in these final days
+const quoteOfDay = () => {
+  const next = upcomingExams().find((e) => Date.parse(e.at) > Date.now());
+  const list = next && Date.parse(next.at) - Date.now() < 864e5 ? QUOTES_LAST_DAY : QUOTES;
+  return list[Math.floor(Date.now() / QUOTE_EVERY_MS) % list.length];
+};
 const upcomingExams = () => EXAMS.filter((e) => Date.now() < Date.parse(e.at) + EXAM_DAY_MS);
+// Red numbers as the exam gets close: the days number in the last 3 days, every number in the last 24 hours.
+const CD_NEAR_MS = 3 * 864e5;
+function cdLevel(e) {
+  const ms = Date.parse(e.at) - Date.now();
+  if (ms <= 0) return '';
+  if (ms < 864e5) return 'cd-urgent';
+  if (ms < CD_NEAR_MS) return 'cd-near';
+  return '';
+}
 
 function countdownParts(at) {
   const ms = Date.parse(at) - Date.now();
@@ -1003,7 +1025,7 @@ function countdownInner(e) {
 }
 function countdownHTML(list = upcomingExams()) {
   return `<div class="cd-grid">${list.map((e) => `
-    <div class="cd-item">
+    <div class="cd-item ${cdLevel(e)}">
       <div class="cd-head"><b>${esc(e.name)}</b><span class="muted small">${esc(longDate(e.at))}</span></div>
       <div class="cd-clock" data-countdown="${esc(e.key)}">${countdownInner(e)}</div>
     </div>`).join('')}</div>`;
@@ -1021,7 +1043,12 @@ function tickCountdowns() {
   cdTimer = setInterval(() => {
     const els = document.querySelectorAll('[data-countdown]');
     if (!els.length) { clearInterval(cdTimer); cdTimer = null; return; }
-    els.forEach((el) => { const e = EXAMS.find((x) => x.key === el.dataset.countdown); if (e) el.innerHTML = countdownInner(e); });
+    els.forEach((el) => {
+      const e = EXAMS.find((x) => x.key === el.dataset.countdown); if (!e) return;
+      el.innerHTML = countdownInner(e);
+      const item = el.closest('.cd-item'); const lvl = cdLevel(e);
+      if (item) { item.classList.toggle('cd-near', lvl === 'cd-near'); item.classList.toggle('cd-urgent', lvl === 'cd-urgent'); }
+    });
   }, 1000);
 }
 function openCountdownPopup() {
