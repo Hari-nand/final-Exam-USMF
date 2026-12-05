@@ -3323,7 +3323,7 @@ async function renderAdminInsights() {
         <div class="stat"><span class="label">Answers</span><span class="value">${Number(o.answers_24h).toLocaleString()}</span><span class="hint">last 24 h · ${Number(o.answers_7d).toLocaleString()} in 7 days</span></div>
         <div class="stat"><span class="label">Learners studying</span><span class="value">${o.learners_24h}</span><span class="hint">last 24 h · ${o.learners_7d} in 7 days · ${o.open_sessions} signed in now</span></div>
       </div>
-      <p class="muted small" style="margin:12px 0 0">Largest tables: ${(o.tables || []).map((t) => `${esc(t.name)} ${mb(t.bytes)}`).join(' · ')}. Requests are unlimited on the free plan. Data transfer (5 GB a month) is only shown in the <a href="https://supabase.com/dashboard/project/uzfzkosftfpyhhevjgee/usage" target="_blank" rel="noopener">Supabase dashboard → Usage</a>.</p>`
+      <p class="muted small" style="margin:12px 0 0">Largest tables: ${(o.tables || []).map((t) => `${esc(t.name)} ${mb(t.bytes)}`).join(' · ')}. Requests are unlimited on the free plan. Data transfer (5 GB a month) is only shown in the <a href="https://supabase.com/dashboard/project/dvwpoahlwqucnxeehtad/usage" target="_blank" rel="noopener">Supabase dashboard → Usage</a>.</p>`
       : `<p class="muted">${ov.error && missingInDb(ov.error) ? 'Not switched on yet.' : esc(errMsg(ov.error))}</p>`}
     </section>`;
 
