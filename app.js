@@ -2199,6 +2199,7 @@ const MOCK_POOLS = [
   ['new', 'New questions first', 'Unanswered questions, by the exam weights. Repeats come in only when a discipline has none left (your incorrect ones first).'],
   ['incorrect', 'Incorrect only', 'Second round: only questions you got wrong, still by the exam weights.'],
   ['correct', 'Correct only', 'Revision: only questions you got right last time, so you keep them fresh. Still by the exam weights.'],
+  ['notright', 'Skip correct ones', 'Everything except questions you got right last time, mixed at random, still by the exam weights.'],
   ['marked', 'Marked only', 'Only questions you marked, still by the exam weights.'],
   ['any', 'Any questions', 'Random from the whole bank, ignoring what you have done.'],
 ];
@@ -2206,7 +2207,8 @@ const MOCK_BASIS = [
   ['all', 'All my answers', 'Practice tests and mock exams together'],
   ['mock', 'My mock exams only', 'New = never in a mock, Incorrect / Correct = your last mock answer'],
 ];
-const MOCK_PICK = ['incorrect', 'correct', 'marked']; // pools that only use their own list
+const MOCK_PICK = ['incorrect', 'correct', 'notright', 'marked']; // pools that only use their own list
+const MOCK_POOL_WORD = { incorrect: 'incorrect', correct: 'correct', notright: 'not-yet-right', marked: 'marked' };
 /** The learner's pool, with status taken from mock exams only (or as is for 'all'). */
 async function mockPool(pool, basis) {
   if (basis !== 'mock') return pool;
@@ -2218,10 +2220,10 @@ async function mockPool(pool, basis) {
 
 /** Questions grouped by discipline, with this learner's status. */
 function poolByDisc(meta, pool) {
-  const by = new Map(meta.disciplines.map((d) => [d.id, { all: [], unused: [], incorrect: [], correct: [], marked: [] }]));
+  const by = new Map(meta.disciplines.map((d) => [d.id, { all: [], unused: [], incorrect: [], correct: [], notright: [], marked: [] }]));
   for (const q of pool) {
     const t = meta.topicById.get(q.cat); const g = t && by.get(t.discipline_id); if (!g) continue;
-    g.all.push(q); g[q.status].push(q); if (q.marked) g.marked.push(q);
+    g.all.push(q); g[q.status].push(q); if (q.marked) g.marked.push(q); if (q.status !== 'correct') g.notright.push(q);
   }
   return by;
 }
@@ -2555,7 +2557,7 @@ async function renderExamSetup() {
   const nWrong = pool.filter((q) => q.status === 'incorrect').length;
   const nRight = pool.filter((q) => q.status === 'correct').length;
   const nMarked = pool.filter((q) => q.marked).length;
-  const cnt = { new: nNew, incorrect: nWrong, correct: nRight, marked: nMarked, any: totalQs };
+  const cnt = { new: nNew, incorrect: nWrong, correct: nRight, notright: nNew + nWrong, marked: nMarked, any: totalQs };
   const mpool = MOCK_POOLS.some(([v]) => v === prefs.mockPool) && (v => v === 'new' || v === 'any' || cnt[v])(prefs.mockPool) ? prefs.mockPool : 'new';
 
   view.innerHTML = `
@@ -2569,7 +2571,7 @@ async function renderExamSetup() {
         <fieldset style="margin-top:16px"><legend>Questions</legend>
           <div class="choices one">${MOCK_POOLS.map(([v, t, s]) => {
             const n = cnt[v];
-            return `<label class="choice"><input type="radio" name="mpool" value="${v}" ${mpool === v ? 'checked' : ''} ${MOCK_PICK.includes(v) && !n ? 'disabled' : ''}><span><b>${t} <span class="count num">(${n.toLocaleString()})</span></b><small>${basis === 'mock' && v === 'new' ? 'Questions you have never had in a mock exam, by the exam weights. Repeats come in only when a discipline has none left (your incorrect ones first).' : s}</small></span></label>`;
+            return `<label class="choice"><input type="radio" name="mpool" value="${v}" ${mpool === v ? 'checked' : ''} ${MOCK_PICK.includes(v) && !n ? 'disabled' : ''}><span><b>${t} <span class="count num">(${n.toLocaleString()})</span></b><small>${basis === 'mock' && v === 'new' ? 'Questions you have never had in a mock exam, by the exam weights. Repeats come in only when a discipline has none left (your incorrect ones first).' : basis === 'mock' && v === 'notright' ? 'Everything except questions you got right in your last mock, mixed at random, still by the exam weights.' : s}</small></span></label>`;
           }).join('')}</div>
         </fieldset>
         <fieldset><legend id="es">Paper length</legend>
@@ -2607,7 +2609,7 @@ async function renderExamSetup() {
     const total = sum(rows.map((r) => r.k));
     view.querySelector('#runway').textContent = c.mpool === 'new'
       ? (left ? `About ${left} more ${c.n}-question paper${left === 1 ? '' : 's'} of all-new questions before the first discipline runs out. After that, that discipline repeats your incorrect questions first.` : 'At least one discipline has run out of new questions, so this paper will include some repeats (incorrect ones first).')
-      : MOCK_PICK.includes(c.mpool) ? (total < c.n ? `You have ${total} ${c.mpool} questions in weighted disciplines, so this paper will have ${total}.` : '') : '';
+      : MOCK_PICK.includes(c.mpool) ? (total < c.n ? `You have ${total} ${MOCK_POOL_WORD[c.mpool]} questions in weighted disciplines, so this paper will have ${total}.` : '') : '';
     view.querySelector('#go').disabled = !total;
   };
   view.addEventListener('change', (ev) => {
@@ -2643,7 +2645,7 @@ async function startExam(n, timed, mpool = 'new', pool = null, basis = 'all') {
   }));
   if (!ids.length) throw new Error('No questions available for this mock exam.');
   const qs = await fetchQuestions(ids);
-  const tag = { new: 'New', incorrect: 'Incorrect', correct: 'Correct', marked: 'Marked', any: 'Any' }[mpool] + (basis === 'mock' && mpool !== 'any' && mpool !== 'marked' ? ' in mocks' : '');
+  const tag = { new: 'New', incorrect: 'Incorrect', correct: 'Correct', notright: 'Skip correct', marked: 'Marked', any: 'Any' }[mpool] + (basis === 'mock' && mpool !== 'any' && mpool !== 'marked' ? ' in mocks' : '');
   await startExamWith(qs, { mode: 'mock', label: `Mock exam · ${qs.length} questions · ${tag}`, timed, opts: { mock: true, n, mpool, basis } });
 }
 
@@ -2933,6 +2935,7 @@ async function progressHTML(userId) {
         <td class="n">${m.details_cleared || !m.finished_at ? `<span class="muted small">${m.finished_at ? 'Score only' : ''}</span>` : `<a class="btn sm" href="#/mockreview/${m.id}">${icon('eye')}Review</a>`}</td></tr>`).join('')}
       </tbody></table></div>
       <p class="muted small">Answers are kept for review for the last 3 mock exams. For older ones, only the score is kept.</p></section>` : ''}
+    ${mocks.length && userId === state.profile.id ? '<div id="mockWeak"></div>' : ''}
     <section class="card" aria-labelledby="pc"><h2 id="pc">Improvement curve</h2><p class="muted small">Every finished session, oldest to newest. Weighted mock exams are the solid line; topic tests (tutor and exam mode) are dashed.</p><div id="curve"></div></section>
     <section class="card" aria-labelledby="pd"><h2 id="pd">Readiness by discipline</h2>
       <p class="muted small">Accuracy per discipline, with its weight in the exam. The estimated score weights these the same way the real paper does.</p>
@@ -2958,6 +2961,40 @@ async function renderMyProgress() {
   view.innerHTML = `<div class="page-head"><div><h1>Progress</h1><p class="muted">How your scores are moving, and where to focus next.</p></div></div>` + html + ankiCardHTML(meta, pool);
   drawCurveInto(view.querySelector('#curve'), sessions);
   wireAnki(view, meta, pool);
+  fillMockWeak(view.querySelector('#mockWeak'), meta, pool);
+}
+
+/** Weak subjects in mock exams: per discipline, how many questions seen in mocks were right the last time. */
+async function fillMockWeak(box, meta, pool) {
+  if (!box) return;
+  let rows;
+  try { const { data, error } = await sb.rpc('my_mock_status', { p_set: state.setId }); if (error) throw error; rows = data || []; }
+  catch (e) { if (!missingInDb(e)) console.warn('my_mock_status', e); return; }
+  if (!rows.length) return;
+  const catOf = new Map(pool.map((q) => [q.id, q.cat]));
+  const disc = new Map(); const topic = new Map();
+  for (const [qid, ok] of rows) {
+    const cat = catOf.get(qid); const t = meta.topicById.get(cat); if (!t) continue;
+    const d = disc.get(t.discipline_id) || { n: 0, right: 0 }; d.n += 1; d.right += ok; disc.set(t.discipline_id, d);
+    const x = topic.get(cat) || { n: 0, right: 0, t }; x.n += 1; x.right += ok; topic.set(cat, x);
+  }
+  const MIN = 5; // fewer questions than this is too little to judge
+  const list = meta.disciplines.filter((d) => disc.has(d.id)).map((d) => {
+    const s = disc.get(d.id); const acc = pctNum(s.right, s.n);
+    const weak = [...topic.values()].filter((x) => x.t.discipline_id === d.id && x.n >= 2 && x.right < x.n)
+      .map((x) => ({ ...x, acc: pctNum(x.right, x.n) })).sort((a, b) => a.acc - b.acc || b.n - a.n).slice(0, 3);
+    return { d, ...s, acc, weak };
+  }).sort((a, b) => (a.n < MIN) - (b.n < MIN) || a.acc - b.acc || b.d.weight - a.d.weight);
+  const seen = sum(list.map((x) => x.n)); const wrong = seen - sum(list.map((x) => x.right));
+  box.innerHTML = `<section class="card" aria-labelledby="pmw"><h2 id="pmw">${icon('alert')}Weak subjects in your mock exams</h2>
+    <p class="muted small">Based on your last answer to each question you have had in a mock exam (${seen.toLocaleString()} questions, ${wrong.toLocaleString()} wrong last time). Weakest first; subjects with fewer than ${MIN} questions are at the bottom.</p>
+    <div class="table-wrap"><table><thead><tr><th>Discipline</th><th class="n">Weight</th><th class="n">In mocks</th><th class="n">Right last time</th><th>Weakest topics</th></tr></thead><tbody>
+    ${list.map((x) => `<tr><td>${esc(x.d.name)}</td><td class="n">${x.d.weight}%</td><td class="n">${x.n}</td>
+      <td class="n"><span class="acc ${x.n < MIN ? '' : accClass(x.acc)}">${x.acc}%</span></td>
+      <td class="small">${x.weak.length ? x.weak.map((w) => `${esc(w.t.name)} <span class="muted num">(${w.right}/${w.n})</span>`).join(' · ') : '<span class="muted">–</span>'}</td></tr>`).join('')}
+    </tbody></table></div>
+    <button class="btn primary block" type="button" id="mwGo" style="margin-top:12px">${icon('exam')}Mock from my mock mistakes</button></section>`;
+  box.querySelector('#mwGo').onclick = () => { store.set(prefsKey(), { ...(store.get(prefsKey()) || {}), mockBasis: 'mock', mockPool: 'incorrect' }); location.hash = '#/exam'; };
 }
 
 
