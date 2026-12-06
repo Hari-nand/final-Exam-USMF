@@ -2199,15 +2199,29 @@ const MOCK_POOLS = [
   ['new', 'New questions first', 'Unanswered questions, by the exam weights. Repeats come in only when a discipline has none left (your incorrect ones first).'],
   ['incorrect', 'Incorrect only', 'Second round: only questions you got wrong, still by the exam weights.'],
   ['correct', 'Correct only', 'Revision: only questions you got right last time, so you keep them fresh. Still by the exam weights.'],
+  ['marked', 'Marked only', 'Only questions you marked, still by the exam weights.'],
   ['any', 'Any questions', 'Random from the whole bank, ignoring what you have done.'],
 ];
+const MOCK_BASIS = [
+  ['all', 'All my answers', 'Practice tests and mock exams together'],
+  ['mock', 'My mock exams only', 'New = never in a mock, Incorrect / Correct = your last mock answer'],
+];
+const MOCK_PICK = ['incorrect', 'correct', 'marked']; // pools that only use their own list
+/** The learner's pool, with status taken from mock exams only (or as is for 'all'). */
+async function mockPool(pool, basis) {
+  if (basis !== 'mock') return pool;
+  const { data, error } = await sb.rpc('my_mock_status', { p_set: state.setId });
+  if (error) throw error;
+  const last = new Map((data || []).map((r) => [r[0], r[1] === 1]));
+  return pool.map((q) => ({ ...q, status: !last.has(q.id) ? 'unused' : last.get(q.id) ? 'correct' : 'incorrect' }));
+}
 
 /** Questions grouped by discipline, with this learner's status. */
 function poolByDisc(meta, pool) {
-  const by = new Map(meta.disciplines.map((d) => [d.id, { all: [], unused: [], incorrect: [], correct: [] }]));
+  const by = new Map(meta.disciplines.map((d) => [d.id, { all: [], unused: [], incorrect: [], correct: [], marked: [] }]));
   for (const q of pool) {
     const t = meta.topicById.get(q.cat); const g = t && by.get(t.discipline_id); if (!g) continue;
-    g.all.push(q); g[q.status].push(q);
+    g.all.push(q); g[q.status].push(q); if (q.marked) g.marked.push(q);
   }
   return by;
 }
@@ -2526,28 +2540,36 @@ async function renderCorrect() {
 
 async function renderExamSetup() {
   const view = shell('exam', loading);
-  const [meta, pool] = await Promise.all([loadMeta(), loadPool(), loadDrafts(true)]);
+  const [meta, basePool] = await Promise.all([loadMeta(), loadPool(), loadDrafts(true)]);
   const draft = state.drafts?.exam;
   const totalQs = sum(meta.disciplines.map((d) => d.total));
   if (!totalQs) { view.innerHTML = `<div class="card empty">${icon('exam')}<h2>No questions yet</h2></div>`; return; }
   const prefs = store.get(prefsKey()) || {};
   const size = String(prefs.examSize || 50);
   const timed = prefs.examTimed !== false;
+  const basis = MOCK_BASIS.some(([v]) => v === prefs.mockBasis) ? prefs.mockBasis : 'all';
+  let pool;
+  try { pool = await mockPool(basePool, basis); } catch (e) { pool = basePool; toast(errMsg(e), 'bad'); }
   const by = poolByDisc(meta, pool);
   const nNew = pool.filter((q) => q.status === 'unused').length;
   const nWrong = pool.filter((q) => q.status === 'incorrect').length;
   const nRight = pool.filter((q) => q.status === 'correct').length;
-  const mpool = prefs.mockPool && (prefs.mockPool !== 'incorrect' || nWrong) && (prefs.mockPool !== 'correct' || nRight) ? prefs.mockPool : 'new';
+  const nMarked = pool.filter((q) => q.marked).length;
+  const cnt = { new: nNew, incorrect: nWrong, correct: nRight, marked: nMarked, any: totalQs };
+  const mpool = MOCK_POOLS.some(([v]) => v === prefs.mockPool) && (v => v === 'new' || v === 'any' || cnt[v])(prefs.mockPool) ? prefs.mockPool : 'new';
 
   view.innerHTML = `
     <div class="page-head"><div><h1>Mock exam</h1><p class="muted">A paper built to the official exam weights. Answers are revealed after you submit.</p><p class="muted small">Scoring: single-answer questions score 1 or 0. Multi-answer questions give partial marks: each correct option you pick earns a share and each wrong option takes a share away, but a question never scores below 0. Your final mark is out of 10: total marks ÷ number of questions × 10 (lowest 0). You can review your answers afterwards in Progress; answers are kept for your last 3 mock exams.</p></div></div>
     ${draft ? `<div class="card tight row-between" style="border-color:var(--warn)"><div class="row">${icon('clock')}<b>You have an unfinished test: ${esc(draft.label || '')}</b></div><div class="btn-row"><a class="btn primary" href="#/exam/run">Resume</a><button class="btn ghost" id="discard">Discard</button></div></div>` : ''}
     <div class="grid two">
       <section class="card" aria-labelledby="es">
-        <fieldset><legend>Questions</legend>
+        <fieldset><legend>Based on</legend>
+          <div class="choices">${MOCK_BASIS.map(([v, t, s]) => `<label class="choice"><input type="radio" name="mbasis" value="${v}" ${basis === v ? 'checked' : ''}><span><b>${t}</b><small>${s}</small></span></label>`).join('')}</div>
+        </fieldset>
+        <fieldset style="margin-top:16px"><legend>Questions</legend>
           <div class="choices one">${MOCK_POOLS.map(([v, t, s]) => {
-            const n = v === 'new' ? nNew : v === 'incorrect' ? nWrong : v === 'correct' ? nRight : totalQs;
-            return `<label class="choice"><input type="radio" name="mpool" value="${v}" ${mpool === v ? 'checked' : ''} ${(v === 'incorrect' && !nWrong) || (v === 'correct' && !nRight) ? 'disabled' : ''}><span><b>${t} <span class="count num">(${n.toLocaleString()})</span></b><small>${s}</small></span></label>`;
+            const n = cnt[v];
+            return `<label class="choice"><input type="radio" name="mpool" value="${v}" ${mpool === v ? 'checked' : ''} ${MOCK_PICK.includes(v) && !n ? 'disabled' : ''}><span><b>${t} <span class="count num">(${n.toLocaleString()})</span></b><small>${basis === 'mock' && v === 'new' ? 'Questions you have never had in a mock exam, by the exam weights. Repeats come in only when a discipline has none left (your incorrect ones first).' : s}</small></span></label>`;
           }).join('')}</div>
         </fieldset>
         <fieldset><legend id="es">Paper length</legend>
@@ -2565,10 +2587,10 @@ async function renderExamSetup() {
     </div>`;
 
   const bp = view.querySelector('#bp');
-  const choice = () => ({ n: +view.querySelector('input[name=size]:checked').value, mpool: view.querySelector('input[name=mpool]:checked').value, timed: view.querySelector('#timed').checked });
+  const choice = () => ({ n: +view.querySelector('input[name=size]:checked').value, mpool: view.querySelector('input[name=mpool]:checked').value, timed: view.querySelector('#timed').checked, basis: view.querySelector('input[name=mbasis]:checked').value });
   const draw = () => {
     const c = choice();
-    const capped = meta.disciplines.map((d) => ({ ...d, total: c.mpool === 'incorrect' || c.mpool === 'correct' ? by.get(d.id)[c.mpool].length : by.get(d.id).all.length }));
+    const capped = meta.disciplines.map((d) => ({ ...d, total: MOCK_PICK.includes(c.mpool) ? by.get(d.id)[c.mpool].length : by.get(d.id).all.length }));
     const rows = allocate(c.n, capped);
     const byId = new Map(rows.map((r) => [r.d.id, r.k]));
     let lastProfile = '';
@@ -2585,12 +2607,13 @@ async function renderExamSetup() {
     const total = sum(rows.map((r) => r.k));
     view.querySelector('#runway').textContent = c.mpool === 'new'
       ? (left ? `About ${left} more ${c.n}-question paper${left === 1 ? '' : 's'} of all-new questions before the first discipline runs out. After that, that discipline repeats your incorrect questions first.` : 'At least one discipline has run out of new questions, so this paper will include some repeats (incorrect ones first).')
-      : c.mpool === 'incorrect' || c.mpool === 'correct' ? (total < c.n ? `You have ${total} ${c.mpool} questions in weighted disciplines, so this paper will have ${total}.` : '') : '';
+      : MOCK_PICK.includes(c.mpool) ? (total < c.n ? `You have ${total} ${c.mpool} questions in weighted disciplines, so this paper will have ${total}.` : '') : '';
     view.querySelector('#go').disabled = !total;
   };
-  view.addEventListener('change', () => {
+  view.addEventListener('change', (ev) => {
     const c = choice();
-    store.set(prefsKey(), { ...(store.get(prefsKey()) || {}), examSize: c.n, examTimed: c.timed, mockPool: c.mpool });
+    store.set(prefsKey(), { ...(store.get(prefsKey()) || {}), examSize: c.n, examTimed: c.timed, mockPool: c.mpool, mockBasis: c.basis });
+    if (ev.target.name === 'mbasis') { renderExamSetup(); return; }
     draw();
   });
   draw();
@@ -2600,28 +2623,28 @@ async function renderExamSetup() {
   view.querySelector('#go').onclick = async (ev) => {
     if (draft && !confirm('Starting a new exam discards your unfinished test. Continue?')) return;
     const btn = ev.currentTarget; btn.disabled = true; btn.textContent = 'Building your paper…';
-    try { const c = choice(); await startExam(c.n, c.timed, c.mpool, pool); }
+    try { const c = choice(); await startExam(c.n, c.timed, c.mpool, pool, c.basis); }
     catch (e) { toast(errMsg(e), 'bad'); btn.disabled = false; btn.innerHTML = `${icon('exam')}Start mock exam`; }
   };
 }
 
-async function startExam(n, timed, mpool = 'new', pool = null) {
+async function startExam(n, timed, mpool = 'new', pool = null, basis = 'all') {
   const meta = await loadMeta();
-  pool = pool || (await loadPool());
+  pool = pool || (await mockPool(await loadPool(), basis));
   const by = poolByDisc(meta, pool);
-  const capped = meta.disciplines.map((d) => ({ ...d, total: mpool === 'incorrect' || mpool === 'correct' ? by.get(d.id)[mpool].length : by.get(d.id).all.length }));
+  const capped = meta.disciplines.map((d) => ({ ...d, total: MOCK_PICK.includes(mpool) ? by.get(d.id)[mpool].length : by.get(d.id).all.length }));
   const rows = allocate(n, capped);
   const ids = shuffle(rows.flatMap((r) => {
     const g = by.get(r.d.id);
-    const order = mpool === 'incorrect' || mpool === 'correct' ? shuffle(g[mpool])
+    const order = MOCK_PICK.includes(mpool) ? shuffle(g[mpool])
       : mpool === 'any' ? shuffle(g.all)
       : [...shuffle(g.unused), ...shuffle(g.incorrect), ...shuffle(g.correct)];
     return order.slice(0, r.k).map((q) => q.id);
   }));
   if (!ids.length) throw new Error('No questions available for this mock exam.');
   const qs = await fetchQuestions(ids);
-  const tag = { new: 'New', incorrect: 'Incorrect', correct: 'Correct', any: 'Any' }[mpool];
-  await startExamWith(qs, { mode: 'mock', label: `Mock exam · ${qs.length} questions · ${tag}`, timed, opts: { mock: true, n, mpool } });
+  const tag = { new: 'New', incorrect: 'Incorrect', correct: 'Correct', marked: 'Marked', any: 'Any' }[mpool] + (basis === 'mock' && mpool !== 'any' && mpool !== 'marked' ? ' in mocks' : '');
+  await startExamWith(qs, { mode: 'mock', label: `Mock exam · ${qs.length} questions · ${tag}`, timed, opts: { mock: true, n, mpool, basis } });
 }
 
 /** Start a block in exam mode: the weighted mock paper, or a custom test from the builder. */
